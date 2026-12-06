@@ -1,25 +1,25 @@
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
-use corssterm::{
-    event::{self, Event, KeyCode. KeyEventKind},
+use crossterm::{
+    event::{self, Event, KeyCode, KeyEventKind},
     execute,
     terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen},
 };
 use procfs::process::Process;
 use ratatui::{
-    backent::CorsstermBackend,
+    backend::CrosstermBackend,
     layout::{Constraint, Direction, Layout},
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Borders, List, Listltem, ListState, Paragraph},
+    widgets::{Block, Borders, List, ListItem, ListState, Paragraph},
     Terminal,
 };
 use std::io::stdout;
 use std::time::Duration;
 
 #[derive(Parser)]
-#[command(name = "whodunit", version, about = "Trace the causal chain behind Linux process")]
-struct Cil {
+#[command(name = "whodunit", version, about = "Trace the causal chain behind a Linux process")]
+struct Cli {
     #[command(subcommand)]
     command: Commands,
 }
@@ -42,20 +42,29 @@ struct ChainEntry {
     depth: usize,
 }
 
+/// The juicy stuff we pull from /proc when you hit Enter
+struct ProcDetails {
+    cwd: String,
+    exe: String,
+    state: String,
+    rss_mb: f64,
+}
+
 /// Application state
 struct App {
     chain: Vec<ChainEntry>,
     target: i32,
     list_state: ListState,
+    show_details: bool,
+    details: Option<ProcDetails>,
 }
 
 impl App {
     fn new(target: i32) -> Result<Self> {
         let chain = build_chain(target)?;
         let mut list_state = ListState::default();
-
-        //Default Select the target process (usually the last one in the array)
-        if !chain.is_empth() {
+        
+        if !chain.is_empty() {
             list_state.select(Some(chain.len() - 1));
         }
 
@@ -63,29 +72,29 @@ impl App {
             chain,
             target,
             list_state,
+            show_details: false,
+            details: None,
         })
     }
 
-    ///Rescan the process tree
     fn refresh(&mut self) {
         if let Ok(new_chain) = build_chain(self.target) {
             self.chain = new_chain;
-
-            //Fix out-of-bounds issue after refresh: if the process chain becomes shorter, move the
-            //cursor to the end
             let current_selection = self.list_state.selected().unwrap_or(0);
             if self.chain.is_empty() {
                 self.list_state.select(None);
+                self.show_details = false;
+                self.details = None;
             } else if current_selection >= self.chain.len() {
                 self.list_state.select(Some(self.chain.len() - 1));
             }
         }
     }
-    
+
     fn next(&mut self) {
         if self.chain.is_empty() { return; }
         let i = match self.list_state.selected() {
-            Some(i) => if i >= self.chain.len() -  1 { 0 } else { i + 1 },
+            Some(i) => if i >= self.chain.len() - 1 { 0 } else { i + 1 },
             None => 0,
         };
         self.list_state.select(Some(i));
@@ -94,10 +103,46 @@ impl App {
     fn previous(&mut self) {
         if self.chain.is_empty() { return; }
         let i = match self.list_state.selected() {
-            Some(i) => if i == 0 { self.chain.len() - 1 } else { i + 1 },
+            Some(i) => if i == 0 { self.chain.len() - 1 } else { i - 1 },
             None => 0,
-        },
+        };
         self.list_state.select(Some(i));
+    }
+
+    /// pull some fresh forensics for the selected pid
+    fn toggle_details(&mut self) {
+        if self.show_details {
+            self.show_details = false;
+            self.details = None;
+            return;
+        }
+
+        if let Some(idx) = self.list_state.selected() {
+            if let Some(entry) = self.chain.get(idx) {
+                if let Ok(proc) = Process::new(entry.pid) {
+                    // sometimes cwd or exe is gone, because the process died while we were looking at it. classic.
+                    let cwd = proc.cwd().map(|p| p.display().to_string()).unwrap_or_else(|_| "?? (deleted or no perm)".to_string());
+                    let exe = proc.exe().map(|p| p.display().to_string()).unwrap_or_else(|_| "?? (deleted or no perm)".to_string());
+                    
+                    // the 'state' is just a single char like 'S', 'R', 'Z'. let's make it look less cryptic.
+                    let state_char = proc.stat().map(|s| s.state).unwrap_or('?');
+                    let state = match state_char {
+                        'R' => "Running",
+                        'S' => "Sleeping",
+                        'D' => "Uninterruptible Sleep",
+                        'Z' => "Zombie (brains...)",
+                        'T' => "Stopped",
+                        _ => "Unknown",
+                    }.to_string();
+
+                    // rss is in pages, not bytes. multiply by page size (usually 4kb) then to mb. linux is weird.
+                    let rss_mb = proc.stat().map(|s| (s.rss as f64 * 4.0) / 1024.0).unwrap_or(0.0);
+
+                    self.details = Some(ProcDetails { cwd, exe, state, rss_mb });
+                    self.show_details = true;
+                }
+            }
+        }
     }
 }
 
@@ -113,7 +158,7 @@ fn build_chain(pid: i32) -> Result<Vec<ChainEntry>> {
         }
         let proc = match Process::new(p) {
             Ok(pr) => pr,
-            Err(_) => break, // The process might have just exited
+            Err(_) => break, 
         };
         let stat = match proc.stat() {
             Ok(s) => s,
@@ -170,68 +215,81 @@ fn run_app<B: ratatui::backend::Backend>(
 ) -> Result<()> {
     loop {
         terminal.draw(|f| {
+            // if the details pane is open, we shrink the main list to make room
+            let constraints = if app.show_details {
+                vec![Constraint::Length(3), Constraint::Percentage(60), Constraint::Percentage(40), Constraint::Length(1)]
+            } else {
+                vec![Constraint::Length(3), Constraint::Min(1), Constraint::Length(0), Constraint::Length(1)]
+            };
+
             let chunks = Layout::default()
                 .direction(Direction::Vertical)
-                .constraints([
-                    Constraint::Length(3),
-                    Constraint::Min(1),
-                    Constraint::Length(1),
-                ])
+                .constraints(constraints)
                 .split(f.area());
 
             let header = Paragraph::new(Line::from(vec![
-                Span::styled(
-                    "whodunit",
-                    Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD),
-                ),
+                Span::styled("whodunit", Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD)),
                 Span::raw(format!("  trace {}  ", app.target)),
-                Span::styled(
-                    format!("[{} nodes]", app.chain.len()),
-                    Style::default().fg(Color::DarkGray),
-                ),
+                Span::styled(format!("[{} nodes]", app.chain.len()), Style::default().fg(Color::DarkGray)),
             ]))
             .block(Block::default().borders(Borders::ALL));
             f.render_widget(header, chunks[0]);
 
-            let items: Vec<ListItem> = app
-                .chain
-                .iter()
-                .map(|e| {
-                    let indent = "  ".repeat(e.depth);
-                    let marker = if e.pid == app.target { "▶ " } else { "  " };
-                    let line = Line::from(vec![
-                        Span::raw(indent),
-                        Span::styled(marker, Style::default().fg(Color::Yellow)),
-                        Span::styled(format!("{:>6} ", e.pid), Style::default().fg(Color::Green)),
-                        Span::raw(format!("(ppid {:>6}) ", e.ppid)),
-                        Span::styled(
-                            e.comm.clone(),
-                            Style::default().add_modifier(Modifier::BOLD),
-                        ),
-                        Span::raw("  "),
-                        Span::styled(e.cmdline.clone(), Style::default().fg(Color::DarkGray)),
-                    ]);
-                    ListItem::new(line)
-                })
-                .collect();
+            let items: Vec<ListItem> = app.chain.iter().map(|e| {
+                let indent = "  ".repeat(e.depth);
+                let marker = if e.pid == app.target { "▶ " } else { "  " };
+                let line = Line::from(vec![
+                    Span::raw(indent),
+                    Span::styled(marker, Style::default().fg(Color::Yellow)),
+                    Span::styled(format!("{:>6} ", e.pid), Style::default().fg(Color::Green)),
+                    Span::raw(format!("(ppid {:>6}) ", e.ppid)),
+                    Span::styled(e.comm.clone(), Style::default().add_modifier(Modifier::BOLD)),
+                    Span::raw("  "),
+                    Span::styled(e.cmdline.clone(), Style::default().fg(Color::DarkGray)),
+                ]);
+                ListItem::new(line)
+            }).collect();
 
-            // Using ListState to handle scrolling and highlight selection
             let list = List::new(items)
-                .block(Block::default().borders(Borders::ALL).title(" causal chain (root → target) "))
+                .block(Block::default().borders(Borders::ALL).title(" causal chain "))
                 .highlight_style(Style::default().bg(Color::DarkGray).add_modifier(Modifier::BOLD))
                 .highlight_symbol(">> ");
             
             f.render_stateful_widget(list, chunks[1], &mut app.list_state);
 
-            let help = Paragraph::new("q: quit | j/k or ↑/↓: scroll | r: refresh")
+            // draw the details panel if toggled
+            if app.show_details {
+                if let Some(details) = &app.details {
+                    let text = vec![
+                        Line::from(vec![
+                            Span::styled(" CWD:  ", Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD)),
+                            Span::raw(&details.cwd),
+                        ]),
+                        Line::from(vec![
+                            Span::styled(" EXE:  ", Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD)),
+                            Span::raw(&details.exe),
+                        ]),
+                        Line::from(vec![
+                            Span::styled(" State:", Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD)),
+                            Span::raw(format!(" {} ", details.state)),
+                        ]),
+                        Line::from(vec![
+                            Span::styled(" RSS:  ", Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD)),
+                            Span::raw(format!(" {:.2} MB", details.rss_mb)),
+                        ]),
+                    ];
+                    let p = Paragraph::new(text)
+                        .block(Block::default().borders(Borders::ALL).title(" forensics "));
+                    f.render_widget(p, chunks[2]);
+                }
+            }
+
+            let help = Paragraph::new("q: quit | j/k: scroll | r: refresh | enter: inspect")
                 .style(Style::default().fg(Color::DarkGray));
-            f.render_widget(help, chunks[2]);
+            f.render_widget(help, chunks[3]);
         })?;
 
-        // Check events every 100ms to reduce CPU usage
         if event::poll(Duration::from_millis(100))? {
-            // KeyEventKind::Press ensures that in some terminals, holding down a key
-            //won't trigger multiple times (only responds to the initial press)
             if let Event::Key(key) = event::read()? {
                 if key.kind == KeyEventKind::Press {
                     match key.code {
@@ -239,6 +297,7 @@ fn run_app<B: ratatui::backend::Backend>(
                         KeyCode::Char('j') | KeyCode::Down => app.next(),
                         KeyCode::Char('k') | KeyCode::Up => app.previous(),
                         KeyCode::Char('r') => app.refresh(),
+                        KeyCode::Enter => app.toggle_details(),
                         _ => {}
                     }
                 }
