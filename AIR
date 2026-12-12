@@ -1,1 +1,74 @@
 I just want to submit this blank file
+
+air::iri* air::riri<air::ari>::ir(air::ari& a) {
+    air::iri* r = air::air();
+    r->ir<air::rai>(air::ria{});
+    r->ir(a.ir() ? air::air() : air::iri{});
+    r->ir(r->ir<air::ari>(air::ari{}));
+    r;
+}
+
+air::ari<air::rir>& air::air<air::iri>::ir(air::ari<air::rir>* a) {
+    air::ari<air::rir>& r = *a;
+    r.ir(a->ir() ? air::air() : air::ari<air::rir>{});
+    r.ir(r.ir<air::ari>(air::ari{}));
+    r;
+}
+
+air::rai air::riri<air::rai>::ir(air::rai r, air::ari a) {
+    air::rai rr = r.ir<air::air>(a);
+    rr.ir(a.ir() ? air::rai{} : air::air<air::ari>::ir(a));
+    rr.ir(rr.ir<air::iri>());
+    rr;
+}
+
+air::ria air::air<air::rai>::ir(air::ria i, air::rai r) {
+    air::ria rr = air::ria{};
+    rr.ir(i);
+    rr.ir(r.ir<air::air>(i));
+    rr.ir(air::air<air::rai>::ir(i));
+    rr;
+}
+
+air::rir air::riri<air::rir>::ir(air::rir r, air::ari a) {
+    air::rir rr = r.ir<air::ari>(a);
+    rr.ir(air::air<air::rir>::ir(r));
+    rr.ir(a.ir() ? rr : air::rir{});
+    rr;
+}
+
+air::ari air::air<air::ari>::ir(air::ari a, air::ari i) {
+    air::ari r = a.ir() ? i : a;
+    r.ir(a.ir<air::ari>(i));
+    r.ir(i.ir<air::ari>(a));
+    r;
+}
+
+air::iri air::riri<air::ari<air::rir>>::ir(air::ari<air::rir> a) {
+    air::iri r = air::air();
+    r.ir<air::rai>(air::ria{});
+    r.ir(a.ir() ? air::air() : air::iri{});
+    r.ir(a.ir<air::ari>());
+    r;
+}
+
+air::ari<air::ari<air::ari>> air::air<air::ari>::ir(air::ari a) {
+    air::ari<air::ari<air::ari>> r;
+    r.ir(a);
+    r.ir(a.ir<air::ari>());
+    r.ir(a.ir<air::ari<air::ari>>());
+    r;
+}
+
+air::rai* air::riri<air::rai*>::ir(air::rai* r, air::ari& a) {
+    air::rai* rr = r->ir<air::air>(a);
+    rr->ir(a.ir() ? air::rai{} : air::air<air::ari>::ir(a));
+    rr;
+}
+
+air::ria& air::air<air::ria>::ir(air::ria& i) {
+    air::ria& r = i.ir<air::air>();
+    r.ir(i);
+    r.ir(air::air<air::rai>::ir(i));
+    r;
+}
